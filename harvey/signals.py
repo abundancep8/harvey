@@ -79,6 +79,21 @@ SIGNAL_CATALOG: list[dict] = [
     },
 
     {
+        "code": "AFTER_HOURS_GAP",
+        "label": "law firms – after-hours gap",
+        "description": (
+            "The firm's Google listing shows set opening hours, not open 24 "
+            "hours, so calls after close go unanswered (the hours are stored "
+            "with it). Collected by `harvey discover --preset after_hours`; "
+            "listings with no hours are left out, not guessed."
+        ),
+        "category": "discovery",
+        "value_type": "text",
+        "collector": "discover",
+        "cost_note": "~$0.035 per page of 20 listings (Google Places Text Search Enterprise)",
+        "confidence_floor": 0.0,
+    },
+    {
         "code": "NO_WEBSITE",
         "label": "No website at all",
         "description": (

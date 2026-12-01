@@ -343,7 +343,8 @@ def test_every_preset_checks_and_builds_whether_it_has_one_term_or_several():
     config = _config()
     config.icp.hiring_signals, config.icp.titles = ["Head of Sales"], ["CEO"]
     for preset in PRESETS:
-        assert preset_problem(preset, "serper", config) is None
+        provider = PRESETS[preset].get("providers", ("serper",))[0]
+        assert preset_problem(preset, provider, config) is None
         queries = build_queries(config, preset=preset)
         assert queries and all("{" not in q.term for q in queries)
 

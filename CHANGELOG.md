@@ -9,6 +9,17 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **Law firms with an after-hours gap.** `harvey discover --preset after_hours`
+  (or *Look for* on Discover) searches Google Places (New) for law firms in
+  each geography place and keeps those whose listing shows set opening hours
+  rather than open 24 hours. They are recorded as `AFTER_HOURS_GAP`, the
+  *law firms – after-hours gap* list, with the listing's hours; the cohort
+  builder and `/api/cohort.csv` give the list. Listings with no hours, or open
+  24 hours, are left out and counted in the run summary. Needs
+  `GOOGLE_PLACES_API_KEY`; without it the command says it is skipping and
+  exits cleanly. Nothing is sent: Harvey's emails to them follow the usual
+  approval setting.
+
 - **Company fit and the company register.** The Companies tab now sorts by a
   0-100 fit score worked out from what Harvey already holds: the ICP sector
   match, a contact with a target title, the best email found, and an open

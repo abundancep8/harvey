@@ -200,7 +200,7 @@ you need the Codex provider.
 
 This is the part that makes Harvey different from a black box, and it is deliberately not skippable.
 
-Harvey knows how to collect **29 signals** about a business. It does not collect any of them until you say so. On first run it *proposes* the catalog; you confirm, skip, or reject each one in the dashboard or from the terminal:
+Harvey knows how to collect **30 signals** about a business. It does not collect any of them until you say so. On first run it *proposes* the catalog; you confirm, skip, or reject each one in the dashboard or from the terminal:
 
 ```bash
 harvey signals                       # review the catalog
@@ -265,6 +265,7 @@ harvey discover               # go
 | **Serper** | ~$0.30–1.00 / 1,000 | 2,500 free, no card | The easiest paid one to try. |
 | **Scavio Google Maps** | $0.01 / page (up to 20 listings) | 50 credits, no card | Google Maps listings around each city: phone, website, category, rating and reviews, including businesses with no website. |
 | **Scavio Google Search** | ~$0.03 / depth-30 search | same 50 credits | Rank as the signal, on the same key as Scavio Google Maps. |
+| **Google Places** | ~$0.035 / page of up to 20 listings (Text Search Enterprise) | Google Maps Platform monthly free allowance | Google's own listings with opening hours. Runs the `after_hours` preset: `harvey discover --preset after_hours` finds law firms in each `icp.geography` place (or `--city`) whose listing shows set hours, not open 24 hours, and records `AFTER_HOURS_GAP` (the *law firms – after-hours gap* list, with the hours). Listings with no hours, or open 24 hours, are left out and counted in the run summary. Needs `GOOGLE_PLACES_API_KEY`; without it the preset skips and says so. At most 60 listings per place. |
 
 **Selling to startups?** Harvey has a built-in startup skill, made of three
 parts:

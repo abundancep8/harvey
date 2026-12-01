@@ -175,7 +175,7 @@ Ask the user these questions and build `harvey.yaml` and `skills/product_knowled
 
 ### Step 4: Confirm Signals
 
-Harvey ships a catalog of 29 signals it knows how to collect, all **proposed** and
+Harvey ships a catalog of 30 signals it knows how to collect, all **proposed** and
 none active. Nothing is prospected against until the user confirms them.
 
 Send them to `harvey dashboard` → **Signals**, where each one shows a
@@ -209,6 +209,7 @@ harvey discover --preset yc --provider serper   # startups that say they're YC-b
 harvey discover --preset hiring --provider serper   # companies whose careers pages list your roles
 harvey discover --preset accelerator --provider serper   # ...Techstars, Antler, EF and others
 harvey discover --preset funding --provider serper       # companies announcing a raise
+harvey discover --preset after_hours   # law firms whose Google listing isn't open 24h (GOOGLE_PLACES_API_KEY)
 ```
 
 The dashboard's **Discover** tab is the same thing with the tradeoffs laid out
