@@ -605,6 +605,9 @@ def cmd_discover(args):
             print("\n  Run one with: harvey discover --provider <key> --estimate\n")
             return
 
+        preset = getattr(args, "preset", "") or ""
+        if not args.provider:
+            args.provider = "google_places" if preset == "after_hours" else "osm"
         if args.provider not in PROVIDERS:
             print(f"\n  Unknown provider {args.provider!r}. "
                   f"See: harvey discover --providers\n")
@@ -616,6 +619,13 @@ def cmd_discover(args):
         # success.
         provider = PROVIDERS[args.provider]
         missing = provider.missing_keys(load_env().model_dump())
+        if missing and not args.estimate and preset == "after_hours":
+            # The after-hours list is optional extra prospecting; with no
+            # key it skips cleanly (and runs the moment the key is set).
+            names = ", ".join(k.upper() for k in missing)
+            print(f"\n  {provider.label} not configured ({names} missing in .env), "
+                  "skipping the after-hours gap search. 0 queries run.\n")
+            return
         if missing and not args.estimate:
             names = ", ".join(k.upper() for k in missing)
             print("\n  " + "!" * 68)
@@ -634,7 +644,6 @@ def cmd_discover(args):
 
         # Semicolons, not commas: "Denver, CO" is one city, not two.
         cities = [c.strip() for c in args.city.split(";") if c.strip()] or None
-        preset = getattr(args, "preset", "") or ""
         problem = preset_problem(preset, args.provider, config=config)
         if problem:
             print(f"\n  {problem}\n")
@@ -675,6 +684,9 @@ def cmd_discover(args):
         # stop reading the block, and this is the line worth noticing.
         if r.get("excluded"):
             print(f"    {r['excluded']} skipped — on your do-not-contact list")
+        if preset == "after_hours":
+            print(f"    {r.get('no_hours', 0)} listings left out — no hours on Google")
+            print(f"    {r.get('open_24h', 0)} listings left out — open 24 hours")
         print(f"    {r.get('observations', 0)} observations recorded")
         print(f"    actual cost: ${r.get('actual_cost', 0):.4f}")
         if r.get("stopped"):
@@ -700,6 +712,14 @@ def cmd_discover(args):
             print("  " + "=" * 68 + "\n")
             raise SystemExit(1)
 
+        if preset == "after_hours":
+            print("\n  Queued as the 'law firms – after-hours gap' list (signal "
+                  "AFTER_HOURS_GAP). This command sends nothing.")
+            if config.channels.email.require_approval:
+                print("  Emails Harvey writes for them wait in the Outbox for your approval.")
+            else:
+                print("  ! Autopilot is on (require_approval: false): `harvey run` will "
+                      "send to them without asking.")
         print("\n  Next: harvey dashboard → Signals → cohort builder\n")
 
     asyncio.run(_discover())
@@ -1076,8 +1096,9 @@ def main():
 
     # harvey sending pause|resume|status
     sub = subparsers.add_parser("discover", help="Find businesses matching your ICP")
-    sub.add_argument("--provider", default="osm",
-                     help="Discovery provider (default: osm — free, no account)")
+    sub.add_argument("--provider", default="",
+                     help="Discovery provider (default: osm — free, no account; "
+                          "google_places for --preset after_hours)")
     sub.add_argument("--providers", action="store_true",
                      help="List every provider with cost and setup, then exit")
     sub.add_argument("--estimate", action="store_true",
@@ -1091,7 +1112,7 @@ def main():
                      help="Max records per query (default: 100)")
     sub.add_argument("--max-spend", type=float, default=1.0,
                      help="Hard cap in dollars (default: 1.00)")
-    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding"],
+    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding", "after_hours"],
                      help="A built-in search instead of your ICP's industries "
                           "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
                           "yc: startups whose own site says they're YC-backed; "
@@ -1099,7 +1120,9 @@ def main():
                           "your hiring_signals roles (else ICP titles); "
                           "accelerator: ones backed by Techstars, Antler, EF, SPC, 500 Global, "
                           "Neo, AI Grant, a16z speedrun or Plug and Play; "
-                          "funding: companies announcing a raise on their own site in the last 18 months")
+                          "funding: companies announcing a raise on their own site in the last 18 months; "
+                          "after_hours: law firms in your geography whose Google listing isn't open "
+                          "24 hours (Google Places; recorded as AFTER_HOURS_GAP)")
     sub.add_argument("--no-profile", action="store_true",
                      help="Don't profile what was found (profiling is free)")
     sub.set_defaults(func=cmd_discover)

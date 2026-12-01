@@ -368,6 +368,8 @@ class Business:
     source_url: str = ""
     provider: str = ""
     raw_title: str = ""             # SERP evidence for junk filtering before normalization
+    open_24h: bool | None = None     # listing hours say always open; None = no hours data
+    hours: str = ""                  # the listing's hours as Google words them
 
     def identity(self) -> str:
         return self.domain or self.external_id
@@ -518,6 +520,114 @@ class DiscoveryProvider:
     stop_reason: str = ""
     complete: bool = True
     remaining_budget: float = math.inf
+
+
+def open_24_hours(hours: dict | None) -> bool | None:
+    """Whether a Places (New) ``regularOpeningHours`` says open round the clock.
+
+    None when the listing has no usable hours. Google documents always-open
+    as one period opening day 0 00:00 with no ``close``; a period spanning a
+    whole day (00:00 to 00:00 the next day) is open 24 hours that day, and
+    counts too. An empty ``periods`` means "never open", which is no data
+    worth writing to.
+    """
+    periods = (hours or {}).get("periods")
+    if not periods:
+        return None
+    week = 7 * 1440
+    for period in periods:
+        close = period.get("close")
+        if not close:
+            return True
+        o = period.get("open") or {}
+        start = o.get("day", 0) * 1440 + o.get("hour", 0) * 60 + o.get("minute", 0)
+        end = close.get("day", 0) * 1440 + close.get("hour", 0) * 60 + close.get("minute", 0)
+        span = (end - start) % week or week
+        if span >= 1439:        # 00:00-23:59 is how some listings say "all day"
+            return True
+    return False
+
+
+class GooglePlaces(DiscoveryProvider):
+    """Google Places API (New) Text Search, with each listing's opening hours.
+
+    The one provider that reads a listing's hours, which is what the
+    ``after_hours`` preset filters on. Asking for hours puts every page on
+    the Text Search Enterprise SKU.
+    """
+
+    key = "google_places"
+    label = "Google Places"
+    kind = "listings"
+    blurb = ("Google Maps listings from Google's own Places API, with opening "
+             "hours, phone, website and rating.")
+    cost_note = "~$0.035 per page of up to 20 listings (Text Search Enterprise SKU)"
+    free_tier = "a monthly free allowance per SKU on Google Maps Platform"
+    signup_url = "https://console.cloud.google.com/apis/library/places.googleapis.com"
+    env_keys = ("google_places_api_key",)
+    caveat = "At most 60 listings per search (3 pages); search more places for more."
+
+    URL = "https://places.googleapis.com/v1/places:searchText"
+    PAGE_COST = 0.035
+    MAX_PAGES = 3
+    FIELD_MASK = ",".join((
+        "places.id", "places.displayName", "places.formattedAddress",
+        "places.nationalPhoneNumber", "places.websiteUri", "places.googleMapsUri",
+        "places.primaryType", "places.rating", "places.userRatingCount",
+        "places.regularOpeningHours", "nextPageToken",
+    ))
+
+    def estimate(self, queries):
+        return sum(self.PAGE_COST * min(self.MAX_PAGES, max(1, math.ceil(q.limit / 20)))
+                   for q in queries)
+
+    async def fetch(self, client, env, query):
+        text = f"{query.term} in {query.location}" if query.location else query.term
+        out: list[Business] = []
+        token = ""
+        for _ in range(self.MAX_PAGES):
+            if len(out) >= query.limit or self.last_cost + self.PAGE_COST > self.remaining_budget:
+                break
+            body = {"textQuery": text, "pageSize": 20}
+            if token:
+                body["pageToken"] = token
+            r = await client.post(self.URL, json=body, headers={
+                "X-Goog-Api-Key": env["google_places_api_key"],
+                "X-Goog-FieldMask": self.FIELD_MASK,
+            })
+            if r.status_code in (401, 403, 429):
+                # Status only: an error body can echo request details.
+                raise ProviderExhausted(
+                    f"Google Places refused the request (HTTP {r.status_code}): check "
+                    "the key, that Places API (New) is enabled, and billing/quota")
+            r.raise_for_status()
+            self.last_cost += self.PAGE_COST
+            data = r.json()
+            for place in data.get("places") or []:
+                hours = place.get("regularOpeningHours")
+                website = place.get("websiteUri") or ""
+                domain = normalize_domain(website) if website else ""
+                out.append(Business(
+                    name=(place.get("displayName") or {}).get("text", ""),
+                    domain=domain,
+                    website=website,
+                    phone=place.get("nationalPhoneNumber") or "",
+                    address=place.get("formattedAddress") or "",
+                    location=query.location,
+                    category=place.get("primaryType") or "",
+                    rating=place.get("rating"),
+                    review_count=place.get("userRatingCount"),
+                    has_website=bool(website),
+                    external_id=f"google_places:{place['id']}" if place.get("id") else "",
+                    source_url=place.get("googleMapsUri") or "",
+                    provider=self.key,
+                    open_24h=open_24_hours(hours),
+                    hours="; ".join((hours or {}).get("weekdayDescriptions") or []),
+                ))
+            token = data.get("nextPageToken") or ""
+            if not token:
+                break
+        return out[:query.limit]
 
 
 class DataForSEOListings(DiscoveryProvider):
@@ -1465,6 +1575,7 @@ PROVIDERS: dict[str, DiscoveryProvider] = {
         Serper(),
         ScavioMaps(),
         ScavioSearch(),
+        GooglePlaces(),
     )
 }
 
@@ -1521,6 +1632,10 @@ class DiscoveryReport:
     # forbidden. Folding them together would hide a do-not-contact list that
     # has grown too broad inside a number nobody questions.
     excluded: int = 0
+    # after_hours preset only: listings dropped because they had no hours,
+    # or said open 24 hours. Unique listings, not search hits.
+    no_hours: int = 0
+    open_24h: int = 0
     new_companies: int = 0
     known_companies: int = 0
     observations: int = 0
@@ -1537,6 +1652,7 @@ class DiscoveryReport:
             "actual_cost": round(self.actual_cost, 4),
             "found": self.found, "junk": self.junk,
             "excluded": self.excluded,
+            "no_hours": self.no_hours, "open_24h": self.open_24h,
             "new_companies": self.new_companies,
             "known_companies": self.known_companies,
             "observations": self.observations,
@@ -1603,7 +1719,18 @@ PRESETS = {
                  "-site:prnewswire.com -site:businesswire.com -site:globenewswire.com"),
         "local": False,
     },
+    # Law firms whose Google listing shows set hours, i.e. calls after close
+    # go unanswered. Needs the listing's hours, so only Google Places runs it.
+    # Listings with no hours, or open 24 hours, are dropped and counted.
+    "after_hours": {
+        "label": "law firms – after-hours gap",
+        "kinds": ("listings",),
+        "providers": ("google_places",),
+        "term": "law firm",
+        "local": True,
+    },
 }
+AFTER_HOURS_SIGNAL = "AFTER_HOURS_GAP"
 FUNDING_LOOKBACK_DAYS = 548       # ~18 months: older raises aren't news
 
 
@@ -1636,6 +1763,9 @@ def preset_problem(preset: str, provider_key: str, config=None) -> str | None:
     if spec is None:
         return f"Unknown preset {preset!r}. Presets: {', '.join(PRESETS)}."
     provider = PROVIDERS.get(provider_key)
+    if spec.get("providers") and provider_key not in spec["providers"]:
+        return (f"The {spec['label']} preset reads listing hours, which only "
+                f"{', '.join(spec['providers'])} returns, not {provider_key}.")
     if provider is None or provider.kind not in spec["kinds"]:
         names = ", ".join(k for k, p in PROVIDERS.items() if p.kind in spec["kinds"])
         return (f"The {spec['label']} preset is a web search, so it needs a search "
@@ -1665,8 +1795,9 @@ def build_queries(config, cities: list[str] | None = None,
         since = (date.today() - timedelta(days=FUNDING_LOOKBACK_DAYS)).isoformat()
         from harvey.collectors.ats import role_keywords
         roles = role_keywords(icp) if any("{role}" in tpl for tpl in templates) else [""]
-        terms = [tpl.format(industry=t, role=r, since=since)
-                 for r in roles for t in terms for tpl in templates]
+        # dict.fromkeys: a template without {industry} would repeat per industry.
+        terms = list(dict.fromkeys(tpl.format(industry=t, role=r, since=since)
+                                   for r in roles for t in terms for tpl in templates))
         places = cities if cities is not None else ([""] if not spec["local"] else list(icp.geography) or [""])
     else:
         # "roofing contractor" is one way to search for a roofer. Each
@@ -1741,6 +1872,9 @@ async def run_discovery(
         return report
 
     await seed_signal_catalog(state)
+    if any(q.preset == "after_hours" for q in queries):
+        # Running the preset is asking for this list; the signal is the list.
+        await state.set_signal_status(AFTER_HOURS_SIGNAL, "confirmed")
     confirmed = await state.confirmed_signal_codes()
     if not confirmed:
         report.errors.append(
@@ -1765,6 +1899,8 @@ async def run_discovery(
     best_ranks: dict[tuple[str, str], tuple] = {}
     company_ids: dict[str, str] = {}
     ranked_in_run: dict[tuple[str, str], set[str]] = {}
+    no_hours: set[str] = set()
+    always_open: set[str] = set()
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             for i, query in enumerate(queries):
@@ -1812,6 +1948,10 @@ async def run_discovery(
                         biz.domain = company_host(biz.domain)
                     if is_junk(biz.domain, biz.raw_title or biz.name):
                         report.junk += 1
+                        continue
+                    if query.preset == "after_hours" and biz.open_24h is not False:
+                        (no_hours if biz.open_24h is None else always_open).add(biz.identity())
+                        report.no_hours, report.open_24h = len(no_hours), len(always_open)
                         continue
                     # Before the upsert, so a forbidden company never becomes a
                     # row and never reaches profiling. Checking it at send time
@@ -1978,6 +2118,8 @@ def _observations(biz: Business, company_id: str, confirmed: set[str],
         # site (third-party sites are filtered out above). Short of reading
         # that page ourselves, so below the homepage's own claim.
         add("YC_BACKED", num=1.0, conf=0.7)
+    if query is not None and query.preset == "after_hours" and biz.open_24h is False:
+        add(AFTER_HOURS_SIGNAL, num=1.0, text=biz.hours)
     if query is not None and query.preset == "accelerator":
         # Same, for the other programs; which one isn't known until the
         # profile reads their pages. A funding hit isn't recorded: the
