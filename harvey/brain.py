@@ -191,6 +191,17 @@ class Brain:
             return self.unavailable
         if self.unavailable:
             await self._mark_available()
+        elif not self._status_synced:
+            self._status_synced = True
+            # A pause recorded before a restart must not outlive the problem
+            # (this process's own self.unavailable started empty, so the
+            # branch above never fires even though the CLI just proved itself).
+            try:
+                stored = parse_brain_status(await self.state.get_setting(BRAIN_STATUS_KEY))
+            except Exception:
+                stored = {}
+            if stored.get("status") == "paused":
+                await self._mark_available()
         return ""
 
     def _fingerprint(self):

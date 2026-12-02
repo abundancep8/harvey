@@ -228,6 +228,20 @@ async def test_claude_preflight_sends_no_prompt(state, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_claude_restart_clears_a_stale_paused_status(state):
+    """Same bug as Codex's sticky-pause fix below: a pause recorded by an
+    earlier, now-dead process (self.unavailable starts empty in a fresh
+    process, so that branch alone never clears it) must not keep showing
+    once a fresh process's own preflight succeeds."""
+    import json
+    await state.set_setting(brain_mod.BRAIN_STATUS_KEY, json.dumps(
+        {"provider": "claude", "status": "paused", "reason": "old", "since": "x"}))
+    assert await Brain(state).preflight() == ""
+    stored = json.loads(await state.get_setting(brain_mod.BRAIN_STATUS_KEY))
+    assert stored["status"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_codex_pause_is_sticky_until_the_login_or_cli_changes(state):
     import json
     brain = _codex_brain(state, [])
