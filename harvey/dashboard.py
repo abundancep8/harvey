@@ -1159,6 +1159,27 @@ async def outbox_approve_all():
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
 
 
+@app.post("/api/outbox/approve-guarded-batch")
+async def outbox_approve_guarded_batch(request: Request):
+    """Approve a batch of ids the caller already picked as guard-clean (the Mini's approve-guarded
+    command, in chunks of up to 200): one SQL statement per chunk instead of one HTTP round trip
+    per email, so a large batch can't time out the single click that asked for it."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        return JSONResponse({"success": False, "message": "ids must be a non-empty list of outbox ids."}, status_code=400)
+    try:
+        state = _state()
+        await state.init_db()
+        n = await state.approve_outbox_ids(ids)
+        return {"success": True, "approved": n}
+    except Exception as e:
+        return JSONResponse({"success": False, "message": str(e)}, status_code=500)
+
+
 @app.post("/api/outbox/{item_id}/approve")
 async def outbox_approve(item_id: str):
     try:

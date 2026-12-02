@@ -108,6 +108,31 @@ async def test_autopilot_rows_are_marked_as_such(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [317, 1000])
+async def test_approve_outbox_ids_approves_exactly_those_ids_however_many_there_are(state, count):
+    """What the 'Approve all that passed the guard' button drives on the Mini, once it hands over
+    however many ids passed the guard -- no 200 cap here, chunked in batches of 200 internally."""
+    conn = sqlite3.connect(state.db_path)
+    conn.executemany(
+        "INSERT INTO outbox (id, prospect_id, kind, step, error, status, to_email, subject, body, send_at) "
+        "VALUES (?, 'p1', 'sequence', 1, '', 'pending_review', ?, 's', 'b', '2026-01-01T00:00:00')",
+        [(f"o{i}", f"o{i}@acme.test") for i in range(count)],
+    )
+    conn.execute(
+        "INSERT INTO outbox (id, prospect_id, kind, step, error, status, to_email, subject, body, send_at) "
+        "VALUES ('flagged', 'p1', 'sequence', 1, 'blocked by a hard rule', 'pending_review', 'f@acme.test', 's', 'b', '2026-01-01T00:00:00')"
+    )
+    conn.commit()
+    conn.close()
+    ids = [f"o{i}" for i in range(count)] + ["flagged", "never-existed"]
+    n = await state.approve_outbox_ids(ids)
+    assert n == count   # the flagged row and the id that doesn't exist are both silently skipped
+    assert (await state.get_outbox_item("flagged"))["status"] == "pending_review"
+    first = await state.get_outbox_item("o0")
+    assert first["status"] == "approved" and first["approved_by"] == "you"
+
+
+@pytest.mark.asyncio
 async def test_rows_approved_before_the_upgrade_count_as_approved(tmp_path):
     db = tmp_path / "old.db"
     conn = sqlite3.connect(db)

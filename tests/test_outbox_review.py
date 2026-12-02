@@ -218,6 +218,30 @@ def test_an_approved_edit_is_what_gets_sent(client):
         ("your portal", "Hello Brightline Portals team,\n\nSam")]
 
 
+@pytest.mark.parametrize("count", [317, 1000])
+def test_approve_guarded_batch_approves_however_many_the_mini_sends_no_200_cap(client, count):
+    """The route behind 'Approve all that passed the guard': the Mini sends every guard-clean id
+    in one call (or a few, chunked by it), not one call per email, so this never times out a click."""
+    import sqlite3
+    asyncio.run(StateManager(str(client.db_path)).init_db())
+    conn = sqlite3.connect(client.db_path)
+    conn.executemany(
+        "INSERT INTO outbox (id, prospect_id, kind, step, error, status, to_email, subject, body, send_at) "
+        "VALUES (?, 'p1', 'sequence', 1, '', 'pending_review', ?, 's', 'b', '2026-01-01T00:00:00')",
+        [(f"o{i}", f"o{i}@acme.test") for i in range(count)],
+    )
+    conn.commit()
+    conn.close()
+    res = client.post("/api/outbox/approve-guarded-batch", json={"ids": [f"o{i}" for i in range(count)]})
+    assert res.status_code == 200 and res.json() == {"success": True, "approved": count}
+    assert client.post(f"/api/outbox/o0/approve").json()["success"] is False   # already approved, not pending_review anymore
+
+
+def test_approve_guarded_batch_refuses_a_bad_body(client):
+    for body in [{}, {"ids": []}, {"ids": "o1"}, {"ids": [1, 2]}, {"count": 5}]:
+        assert client.post("/api/outbox/approve-guarded-batch", json=body).status_code == 400
+
+
 def test_a_closed_role_shows_as_not_hiring_to_the_reviewer(client):
     state, _ = asyncio.run(_seed(client.db_path))
 

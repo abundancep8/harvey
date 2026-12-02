@@ -1320,6 +1320,29 @@ class StateManager:
             await db.commit()
             return cursor.rowcount
 
+    async def approve_outbox_ids(self, ids: list[str]) -> int:
+        """Approve exactly these pending, guard-clean items -- nothing else, however many there are.
+        Chunked by 200 so one very large list can't overrun SQLite's own per-statement parameter
+        limit; `error = ''` is re-checked here too, not just trusted from the caller's own read, so
+        a draft that got flagged between selection and this call is still never approved."""
+        if not ids:
+            return 0
+        now = _utcnow().isoformat()
+        approved = 0
+        async with self._connect() as db:
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                cursor = await db.execute(
+                    f"UPDATE outbox SET status = 'approved', approved_by = 'you', error = '', "
+                    f"updated_at = ? WHERE id IN ({placeholders}) AND status = 'pending_review' "
+                    f"AND kind = 'sequence' AND error = ''",
+                    (now, *chunk),
+                )
+                approved += cursor.rowcount
+            await db.commit()
+        return approved
+
     async def note_sends_held(self, reason: str):
         """The heartbeat held sending this cycle. Keeps when it started."""
         now = _utcnow().isoformat()
