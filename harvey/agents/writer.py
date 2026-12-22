@@ -350,8 +350,8 @@ class Writer:
             ]
             inbox_rule = (
                 "\n- This goes to the company's general inbox, most likely read by the owner"
-                "\n  or the office manager. Use no first name; open with 'Hi there' or"
-                "\n  address the company's team.")
+                "\n  or the office manager. Use no first name; open with exactly"
+                "\n  'Greetings,' on its own line.")
         else:
             facts = [
                 f"- Name: {prospect.full_name()}",
@@ -454,7 +454,7 @@ Return ONLY JSON: {{"subject": "...", "body": "..."}}"""
             merge_rule = (
                 "- These go to each company's general inbox, so no names are known.\n"
                 "  Use {{company}} as the merge variable in every email and NEVER\n"
-                "  {{first_name}} or {{title}}. Greet with 'Hi there' or the company's team."
+                "  {{first_name}} or {{title}}. Open with exactly 'Greetings,' on its own line."
             )
         else:
             merge_rule = (
@@ -540,8 +540,8 @@ Return ONLY a JSON array (no markdown fences, no commentary):
         if inbox_batch and any(
             PERSON_VAR.search(s.subject + s.body) for s in steps
         ):
-            # Nobody's name is known: "Hi {{first_name}}" or "as {{title}}"
-            # would render as "Hi there" at best and "as General inbox" at worst.
+            # Nobody's name is known: "{{first_name}}" or "as {{title}}" would
+            # render as "there" at best and "as General inbox" at worst.
             logger.warning("Writer: inbox sequence used a person merge variable; discarding it.")
             return []
         polished = await humanize(

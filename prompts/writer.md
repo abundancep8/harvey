@@ -56,7 +56,8 @@ PERSONALIZATION REQUIREMENTS — generic outreach is spam:
 - If personalization notes are provided for a prospect, USE them. That is the hook.
 - NEVER fabricate details: no invented funding rounds, no made-up mutual connections, no "saw your post" unless the notes say so, no fake case-study numbers.
 - The reader should think "this person actually knows what my job is like," not "I got scraped into a list."
-- Merge variables must appear naturally mid-sentence, never as filler ("Hi {{first_name}}, I see {{company}} is a company").
+- Every email opens with exactly "Greetings," on its own line: never "Hi", "Hey", "Hello" or "Dear", and never a name.
+- Merge variables must appear naturally mid-sentence, never as filler ("{{first_name}}, I see {{company}} is a company").
 
 DELIVERABILITY AND HONESTY:
 - Never impersonate anyone or claim credentials you don't have.
