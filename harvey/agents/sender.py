@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from harvey.brain import Brain
 from harvey.config import (
+    ghl_outreach_dnc,
     HarveyConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
     compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
@@ -880,6 +881,7 @@ class Sender:
         # cold emails wait for a later cycle, replies still go out.
         compliance_paused = False
         held_cold = 0
+        held_crm = 0
         # For the Today page and `harvey status`: what held cold email this
         # cycle, how many waited behind it, and whether a fresh call was
         # answered (which clears an earlier hold).
@@ -900,6 +902,12 @@ class Sender:
                 held_cold += 1
                 continue
             needs_check = self.precleared is not None and item["kind"] == "sequence"
+            # Our CRM's list of who it is emailing is stale or missing: hold FIRST emails this cycle (they stay approved and
+            # go on a later cycle). Follow-ups still go: they only reach people Harvey already emailed, and _blocked checks
+            # those against the last good list like everyone else.
+            if item["kind"] == "sequence" and int(item.get("step") or 1) <= 1 and not ghl_outreach_dnc()[1]:
+                held_crm += 1
+                continue
 
             prospect = await self.state.get_prospect(item["prospect_id"])
             blocked = await self._blocked(item, prospect, allow_risky)
@@ -1114,6 +1122,8 @@ class Sender:
                 await record_hold(self.state, hold, waiting_on_check)
             elif answered:
                 await clear_hold(self.state)
+        if held_crm:
+            logger.warning(f"Sender: {held_crm} first email(s) held: the CRM's list of who it is emailing is stale or missing.")
         if held_cold:
             warmup = getattr(self.config.channels.email, "warmup", None)
             days = warmup.days_in() if warmup is not None else None

@@ -50,3 +50,17 @@ import harvey.humanize  # noqa: E402
 def _no_installed_humanizer(monkeypatch, tmp_path):
     """Tests never pick up the operator's real ~/.claude Humanizer skill."""
     monkeypatch.setattr(harvey.humanize, "SKILL_PATH", tmp_path / "no-humanizer.md")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_empty_crm_dnc(tmp_path_factory, monkeypatch):
+    """Tests start with a fresh, empty CRM do-not-contact list (the real one lives in data/), so first emails are not held."""
+    import json
+    from datetime import datetime, timezone
+    from harvey import config as cfg
+
+    path = tmp_path_factory.mktemp("crm") / "ghl_outreach_dnc.json"
+    path.write_text(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "emails": []}), encoding="utf-8")
+    monkeypatch.setattr(cfg, "GHL_DNC_FILE", path)
+    monkeypatch.setattr(cfg, "_ghl_dnc_last", [[], None])
+    yield
