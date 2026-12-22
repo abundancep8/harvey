@@ -64,6 +64,14 @@ KILL_SWITCH_KEY = "sending_paused"
 BOUNCE_COUNT_KEY = "bounce_count"
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+# Every email opens "Greetings," with no name (owner rule). Older campaign templates still start
+# "Hi {{first_name}}," / "Hi there,", so a staged body's greeting line is rewritten before it is queued.
+_OLD_GREETING = re.compile(r"^\s*(?:hi|hey|hello|dear)\b[^\n,.!?—]{0,40},", re.I)
+
+
+def greetings_opener(body: str) -> str:
+    """Replace a leading "Hi ...,"/"Hey ...,"/"Hello ...,"/"Dear ...," with "Greetings,"."""
+    return _OLD_GREETING.sub("Greetings,", body, count=1)
 
 # Only prospects in these statuses may be added as leads. This guarantees
 # we never re-send to someone already contacted, replied, opted out, or lost.
@@ -578,7 +586,7 @@ class Sender:
     def _render(self, text: str, prospect) -> str:
         """Fill merge variables. The pre-send gate rejects any leftovers."""
         replacements = {
-            # A company inbox has no name; "there" keeps "Hi {{first_name}}," readable.
+            # A company inbox has no name; "there" keeps an old "{{first_name}}," template readable.
             "first_name": prospect.first_name or ("there" if prospect.is_company_inbox else ""),
             "last_name": prospect.last_name,
             "company": prospect.company,
@@ -652,7 +660,7 @@ class Sender:
                     step=step.step,
                     to_email=email,
                     subject=self._render(step.subject, prospect),
-                    body=self._render(step.body, prospect),
+                    body=greetings_opener(self._render(step.body, prospect)),
                     send_at=send_at.isoformat(),
                     status=initial_status,
                     provider=self.provider.name,
