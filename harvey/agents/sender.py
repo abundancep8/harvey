@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from harvey.brain import Brain
 from harvey.config import (
-    ghl_outreach_dnc,
+    config_do_not_contact, crm_hold_reason,
     HarveyConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
     compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
@@ -780,7 +780,7 @@ class Sender:
             item["to_email"], item["subject"], self._outgoing_body(item),
             prospect=prospect, allow_risky=allow_risky, kind=item["kind"],
             postal_address=compliance_of(self.config).postal_address,
-            do_not_contact=live_do_not_contact(self.config),
+            do_not_contact=config_do_not_contact(self.config),   # the CRM list only ever makes an email wait (crm_hold_reason)
         )
         if not gate:
             logger.warning(
@@ -902,10 +902,9 @@ class Sender:
                 held_cold += 1
                 continue
             needs_check = self.precleared is not None and item["kind"] == "sequence"
-            # Our CRM's list of who it is emailing is stale or missing: hold FIRST emails this cycle (they stay approved and
-            # go on a later cycle). Follow-ups still go: they only reach people Harvey already emailed, and _blocked checks
-            # those against the last good list like everyone else.
-            if item["kind"] == "sequence" and int(item.get("step") or 1) <= 1 and not ghl_outreach_dnc()[1]:
+            # Our CRM is emailing this address, or (first emails only) its list is stale while not empty: the email WAITS
+            # (stays approved, retried next cycle); it is never failed for this. See config.crm_hold_reason.
+            if item["kind"] == "sequence" and crm_hold_reason(item["to_email"], item.get("step")):
                 held_crm += 1
                 continue
 
@@ -1025,6 +1024,11 @@ class Sender:
             # sets the status before it cancels) is caught here, with fresh
             # data. From now on nothing else can cancel this email.
             prospect = await self.state.get_prospect(item["prospect_id"])
+            if item["kind"] == "sequence" and (why := crm_hold_reason(item["to_email"], item.get("step"))):
+                # The CRM list changed since the check above: give the claim back; the email waits, approved.
+                await self.state.update_outbox_item(item["id"], status="approved", error=f"Waiting: {why}."[:300])
+                held_crm += 1
+                continue
             blocked = await self._blocked(item, prospect, allow_risky)
             if blocked:
                 await self.state.update_outbox_item(
@@ -1123,7 +1127,7 @@ class Sender:
             elif answered:
                 await clear_hold(self.state)
         if held_crm:
-            logger.warning(f"Sender: {held_crm} first email(s) held: the CRM's list of who it is emailing is stale or missing.")
+            logger.warning(f"Sender: {held_crm} cold email(s) wait (still approved): our CRM is emailing them, or its list is stale.")
         if held_cold:
             warmup = getattr(self.config.channels.email, "warmup", None)
             days = warmup.days_in() if warmup is not None else None

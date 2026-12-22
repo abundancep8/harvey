@@ -1026,6 +1026,24 @@ def ghl_outreach_dnc(now=None) -> tuple[list[str], bool]:
     return list(emails), bool(at and 0 <= (now - at).total_seconds() <= GHL_DNC_FRESH_S)
 
 
+def crm_hold_reason(to_email: str, step, now=None) -> str:
+    """Why a cold email must WAIT (stay approved, retried next cycle) because of our CRM, or "":
+    the address is on the CRM's list; or it is a first email while the CRM list is stale AND the last good list is not empty
+    (an empty list means no CRM sequence is running, so Harvey runs exactly as before)."""
+    from harvey.gate import do_not_contact_match
+    emails, fresh = ghl_outreach_dnc(now)
+    if emails and do_not_contact_match(to_email, emails):
+        return "our CRM is emailing this address"
+    if int(step or 1) <= 1 and emails and not fresh:
+        return "the CRM's list of who it is emailing is stale"
+    return ""
+
+
+def config_do_not_contact(config) -> list[str]:
+    """Only the config file's list (a match there fails the email for good, as before)."""
+    return list(_config_do_not_contact(config))
+
+
 def live_do_not_contact(config) -> list[str]:
     """The config file's do-not-contact list now, plus everyone our CRM is emailing (ghl_outreach_dnc)."""
     return list(_config_do_not_contact(config)) + [e for e in ghl_outreach_dnc()[0]]

@@ -34,29 +34,49 @@ def test_crm_list_is_do_not_contact_and_last_good_is_kept():
 
 
 @pytest.mark.asyncio
-async def test_listed_contact_gets_no_email_first_or_follow_up(state):
+async def test_listed_contact_gets_nothing_and_the_email_waits_approved(state):
     _write(["jane@acme.example"])
     pid = await seed_prospect(state, email="jane@acme.example")
     item = await state.add_outbox_item(prospect_id=pid, to_email="jane@acme.example", subject="hello there",
                                        body=BODY, send_at=_now_iso(), status="approved", kind="sequence")
     provider = FakeProvider()
     await make_sender(state, provider)._drain_due()
-    assert provider.sent == [] and "do-not-contact" in (await state.get_outbox_item(item))["error"]
+    row = await state.get_outbox_item(item)
+    assert provider.sent == [] and row["status"] == "approved"            # never "failed": retried every cycle
+    _write([])                                                            # the CRM stops emailing them
+    await make_sender(state, provider)._drain_due()
+    assert len(provider.sent) == 1
 
 
 @pytest.mark.asyncio
-async def test_stale_crm_list_holds_first_emails_and_they_stay_approved(state):
-    _write([], age_min=120)
+async def test_stale_list_holds_first_emails_only_when_the_last_good_list_is_not_empty(state):
+    _write(["someone@else.example"], age_min=120)                         # a CRM sequence is running, list stale
     pid = await seed_prospect(state, email="al@other.example")
     item = await state.add_outbox_item(prospect_id=pid, to_email="al@other.example", subject="hello there",
                                        body=BODY, send_at=_now_iso(), status="approved", kind="sequence")
     provider = FakeProvider()
     await make_sender(state, provider)._drain_due()
-    row = await state.get_outbox_item(item)
-    assert provider.sent == [] and row["status"] == "approved"           # held, not failed: it goes once the list is fresh
-    _write([])
+    assert provider.sent == [] and (await state.get_outbox_item(item))["status"] == "approved"
+    _write(["someone@else.example"])                                      # fresh again
     await make_sender(state, provider)._drain_due()
     assert len(provider.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_list_even_stale_changes_nothing(state):
+    """Gate closed: the CRM list is empty, so Harvey sends exactly as before, whatever the file's age."""
+    _write([], age_min=600)
+    pid = await seed_prospect(state, email="al@other.example")
+    await state.add_outbox_item(prospect_id=pid, to_email="al@other.example", subject="hello there",
+                                body=BODY, send_at=_now_iso(), status="approved", kind="sequence")
+    provider = FakeProvider()
+    await make_sender(state, provider)._drain_due()
+    assert len(provider.sent) == 1
+
+
+def test_missing_file_and_empty_list_hold_nothing():
+    cfg.GHL_DNC_FILE.unlink()
+    assert cfg.crm_hold_reason("a@b.example", 1) == ""
 
 
 @pytest.mark.asyncio
