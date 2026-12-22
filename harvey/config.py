@@ -1000,7 +1000,56 @@ def refresh_sending_mode(config, path=None) -> bool:
 _dnc_cache: dict[str, tuple[tuple, list[str] | None]] = {}
 
 
+# Contacts our CRM is emailing (a branded outreach or lead sequence), written by the bridge poller every few minutes as
+# {"at": "<UTC ISO>", "emails": [...]}. Harvey treats every address in it as do-not-contact, so one person never gets
+# email from both. GHL_DNC_FRESH_S: a list older than this is "stale"; Harvey then keeps using the last good list
+# AND sends no FIRST email (see sender), because someone new may have been enrolled since.
+GHL_DNC_FILE = Path(os.environ.get("HARVEY_GHL_DNC_FILE") or (PROJECT_ROOT / "data" / "ghl_outreach_dnc.json"))
+GHL_DNC_FRESH_S = 45 * 60
+_ghl_dnc_last: list = [[], None]   # [emails, at] of the last good read
+
+
+def ghl_outreach_dnc(now=None) -> tuple[list[str], bool]:
+    """(emails, fresh). A missing or broken file keeps the last good emails and is never fresh."""
+    import json
+    from datetime import datetime, timezone
+    try:
+        data = json.loads(GHL_DNC_FILE.read_text(encoding="utf-8"))
+        at = datetime.fromisoformat(str(data["at"]).replace("Z", "+00:00"))
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        emails = sorted({str(e).strip().lower() for e in data["emails"] if "@" in str(e)})
+        _ghl_dnc_last[:] = [emails, at]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning(f"CRM do-not-contact list unreadable ({type(e).__name__}); using the last good one, first emails held.")
+    emails, at = _ghl_dnc_last
+    now = now or datetime.now(timezone.utc)
+    return list(emails), bool(at and 0 <= (now - at).total_seconds() <= GHL_DNC_FRESH_S)
+
+
+def crm_hold_reason(to_email: str, step, now=None) -> str:
+    """Why a cold email must WAIT (stay approved, retried next cycle) because of our CRM, or "":
+    the address is on the CRM's list; or it is a first email while the CRM list is stale AND the last good list is not empty
+    (an empty list means no CRM sequence is running, so Harvey runs exactly as before)."""
+    from harvey.gate import do_not_contact_match
+    emails, fresh = ghl_outreach_dnc(now)
+    if emails and do_not_contact_match(to_email, emails):
+        return "our CRM is emailing this address"
+    if int(step or 1) <= 1 and emails and not fresh:
+        return "the CRM's list of who it is emailing is stale"
+    return ""
+
+
+def config_do_not_contact(config) -> list[str]:
+    """Only the config file's list (a match there fails the email for good, as before)."""
+    return list(_config_do_not_contact(config))
+
+
 def live_do_not_contact(config) -> list[str]:
+    """The config file's do-not-contact list now, plus everyone our CRM is emailing (ghl_outreach_dnc)."""
+    return list(_config_do_not_contact(config)) + [e for e in ghl_outreach_dnc()[0]]
+
+
+def _config_do_not_contact(config) -> list[str]:
     """The do-not-contact list as the config file says it is now.
 
     Someone who sees an approved email to a company they must not contact
