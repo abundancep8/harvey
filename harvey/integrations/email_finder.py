@@ -28,9 +28,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-import dns.resolver
 import aiosmtplib
 import httpx
+
+from harvey.deliverability import LookupFailed, _resolve
 
 logger = logging.getLogger("harvey.email_finder")
 
@@ -147,25 +148,33 @@ def classify_mx(mx_host: str) -> str:
 
 
 async def get_mx_host(domain: str) -> Optional[str]:
-    """Primary MX host for a domain (cached; None on failure)."""
+    """Primary mail host for a domain, cached. None only when DNS definitely
+    says it has none: no such domain, or no MX and no A record (without an MX,
+    mail goes to the A record's host).
+
+    Raises LookupFailed when DNS couldn't answer (timeout, resolver or network
+    error). That says nothing about the address and is never cached.
+    """
     domain = _clean_domain(domain)
     if not domain:
         return None
     if domain in _mx_cache:
         return _mx_cache[domain]
+    loop = asyncio.get_running_loop()
     try:
-        loop = asyncio.get_event_loop()
-        answers = await loop.run_in_executor(
-            None, lambda: dns.resolver.resolve(domain, "MX")
-        )
-        records = sorted(answers, key=lambda x: x.preference)
-        mx_host = str(records[0].exchange).rstrip(".") if records else None
-        _mx_cache[domain] = mx_host or None
-        return _mx_cache[domain]
+        records = await loop.run_in_executor(None, _resolve, domain, "MX")
+        if records:
+            best = min(records, key=lambda x: x.preference)
+            mx_host = str(best.exchange).rstrip(".") or None
+        else:
+            has_a = await loop.run_in_executor(None, _resolve, domain, "A")
+            mx_host = domain if has_a else None
+    except LookupFailed:
+        raise
     except Exception as e:
-        logger.debug(f"MX lookup failed for {domain}: {e}")
-        _mx_cache[domain] = None
-        return None
+        raise LookupFailed(type(e).__name__) from e
+    _mx_cache[domain] = mx_host
+    return mx_host
 
 
 # ── Pattern derivation ──
@@ -587,7 +596,10 @@ async def verify_email_smtp(email: str) -> Optional[bool]:
     if "@" not in email:
         return False
     domain = email.rsplit("@", 1)[1]
-    mx_host = await get_mx_host(domain)
+    try:
+        mx_host = await get_mx_host(domain)
+    except LookupFailed:
+        return None
     if not mx_host:
         return None
     smtp = aiosmtplib.SMTP(hostname=mx_host, port=25, timeout=10)
@@ -716,7 +728,11 @@ async def verify_published_address(email: str, env=None) -> str:
     domain = email.partition("@")[2]
     if not domain:
         return "invalid"
-    mx_host = await get_mx_host(domain)
+    try:
+        mx_host = await get_mx_host(domain)
+    except LookupFailed as e:
+        logger.info(f"Mail server lookup for {domain} didn't answer ({e}); address left ungraded")
+        return "guess"
     if not mx_host:
         return "invalid"
     status, _ = await _verify_candidate(email, classify_mx(mx_host), env)
@@ -766,13 +782,17 @@ async def find_email(
     if not (first_name and last_name and domain):
         return EmailResult(email="", status="invalid")
 
-    mx_host = await get_mx_host(domain)
-    if not mx_host:
+    try:
+        mx_host = await get_mx_host(domain)
+    except LookupFailed:
+        # DNS didn't answer: keep the best guess, graded on a later run.
+        mx_host, verify = "", False
+    if mx_host is None:
         # No MX → cannot receive mail at all.
         guess = build_email(DEFAULT_PATTERN, first_name, last_name, domain)
         return EmailResult(email=guess, status="invalid", mx_type="none")
 
-    mx_type = classify_mx(mx_host)
+    mx_type = classify_mx(mx_host) if mx_host else ""
 
     pattern, source, confidence = await derive_pattern(
         domain, known_emails=known_emails, state=state, default_pattern=default_pattern,
